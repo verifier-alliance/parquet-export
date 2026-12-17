@@ -13,6 +13,7 @@ import time
 import logging
 import pg8000
 import json
+import socket
 
 # Load environment variables from .env file
 load_dotenv()
@@ -36,6 +37,14 @@ logger = logging.getLogger()
 logger.info(f"DEBUG environment variable: {debug_env_var}")
 
 
+def set_tcp_keepalive(sock: socket.socket) -> None:
+    # Without keepalive, a read on a broken connection blocks for ever. These values find it in about 3.5 min.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 60)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 30)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 5)
+
+
 def get_google_conn() -> pg8000.dbapi.Connection:
     # Initialize Connector object
     connector = Connector()
@@ -52,6 +61,8 @@ def get_google_conn() -> pg8000.dbapi.Connection:
             db=os.getenv('DB_NAME'),
             ip_type=IPTypes.PUBLIC
         )
+        # The connector opens the socket without keepalive. pg8000 has no public attribute for it.
+        set_tcp_keepalive(conn._usock)
         logger.info("Successfully created Google Cloud SQL connection")
         return conn
     except Exception as e:
@@ -280,9 +291,11 @@ def fetch_and_write(table_config, engine):
                 pk_comparison = f"{primary_key} >= :pk_value"
 
             # Query for append-only: WHERE (order_by_column > ?) OR (order_by_column = ? AND primary_key >= ?)
+            # The first condition gives the same rows. It lets Postgres start the index scan at the checkpoint.
             query = text(f"""
                 SELECT * FROM {postgres_schema_name}.{table_name}
-                WHERE ({order_by_column} > :order_by_value) OR ({order_by_column} = :order_by_value AND {pk_comparison})
+                WHERE {order_by_column} >= :order_by_value
+                  AND (({order_by_column} > :order_by_value) OR ({order_by_column} = :order_by_value AND {pk_comparison}))
                 ORDER BY {order_by_column} ASC, {primary_key} ASC
             """)
             query = query.bindparams(order_by_value=resume_from_order_by, pk_value=resume_from_pk)
