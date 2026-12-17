@@ -36,23 +36,13 @@ logger = logging.getLogger()
 
 logger.info(f"DEBUG environment variable: {debug_env_var}")
 
-# A connection that breaks while Postgres works on a query gives no error: the read blocks for ever.
-# TCP keepalive finds a dead connection in about 3.5 min (60 s idle, then 5 probes 30 s apart).
-# The probes also keep a NAT or proxy on the path from dropping the connection as idle.
-TCP_KEEPIDLE_SECONDS = 60
-TCP_KEEPINTVL_SECONDS = 30
-TCP_KEEPCNT = 5
-# Backstop for a connection that stays open but sends no data. The first row of a large table
-# can take 30 min or more, so this must stay well above that.
-SOCKET_READ_TIMEOUT_SECONDS = 2 * 60 * 60
 
-
-def set_socket_options(sock: socket.socket) -> None:
+def set_tcp_keepalive(sock: socket.socket) -> None:
+    # Without keepalive, a read on a broken connection blocks for ever. These values find it in about 3.5 min.
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, TCP_KEEPIDLE_SECONDS)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, TCP_KEEPINTVL_SECONDS)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, TCP_KEEPCNT)
-    sock.settimeout(SOCKET_READ_TIMEOUT_SECONDS)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 60)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 30)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 5)
 
 
 def get_google_conn() -> pg8000.dbapi.Connection:
@@ -71,9 +61,8 @@ def get_google_conn() -> pg8000.dbapi.Connection:
             db=os.getenv('DB_NAME'),
             ip_type=IPTypes.PUBLIC
         )
-        # The connector opens the TLS socket without keepalive or timeout, and pg8000 does not
-        # change a socket that it gets. pg8000 has no public attribute for the socket.
-        set_socket_options(conn._usock)
+        # The connector opens the socket without keepalive. pg8000 has no public attribute for it.
+        set_tcp_keepalive(conn._usock)
         logger.info("Successfully created Google Cloud SQL connection")
         return conn
     except Exception as e:
