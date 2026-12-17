@@ -291,9 +291,11 @@ def fetch_and_write(table_config, engine):
                 pk_comparison = f"{primary_key} >= :pk_value"
 
             # Query for append-only: WHERE (order_by_column > ?) OR (order_by_column = ? AND primary_key >= ?)
+            # The first condition gives the same rows. It lets Postgres start the index scan at the checkpoint.
             query = text(f"""
                 SELECT * FROM {postgres_schema_name}.{table_name}
-                WHERE ({order_by_column} > :order_by_value) OR ({order_by_column} = :order_by_value AND {pk_comparison})
+                WHERE {order_by_column} >= :order_by_value
+                  AND (({order_by_column} > :order_by_value) OR ({order_by_column} = :order_by_value AND {pk_comparison}))
                 ORDER BY {order_by_column} ASC, {primary_key} ASC
             """)
             query = query.bindparams(order_by_value=resume_from_order_by, pk_value=resume_from_pk)
